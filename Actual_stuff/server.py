@@ -1,47 +1,67 @@
 import socket
+import threading
+
 
 HOST = "127.0.0.1"
 PORT = 5000
 
-with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as server:
-    server.bind((HOST, PORT))
-    server.listen()
-    print(f"server listening on {HOST}:{PORT}")
+def handle_client(conn: socket.socket, addr) -> None:
+    user = ""
+    buffer = b""
 
-    conn, addr = server.accept()
-    print("============ CONNECTED ============")
     with conn:
-        buffer = b""
-        connected = True
-        USER = (conn.recv(1024)).decode()
+        while True:
+            try:
+                chunk = conn.recv(1024)
+            except OSError as exc:
+                print(f"[{addr}] disconnect error: {exc}")
+                return
 
-        while connected:
-            buffer += conn.recv(1024)
-            messages = buffer.split(b"\n")
+            if not chunk:
+                print(f"[{addr}] EOF ({user or 'anon'})")
+                return
 
-            messages_copy = messages[:]
-            #print(messages_copy)
-            #print(buffer)
-            for m in range(len(messages)-1):
-                message = messages_copy.pop(0)
-                message = message.decode()
-                #print(message, "POPPED")
+            buffer += chunk
+            *lines, buffer = buffer.split(b"\n")
+
+            for raw_line in lines:
+                message = raw_line.decode("utf-8", errors="replace")
+
+                if message.startswith("[USER]"):
+                    user = message.removeprefix("[USER]")
+                    print(f"[{addr}] user created: {user}")
+                    continue
+
                 if message == "/END":
-                    conn.sendall(b"CONNECTION CLOSED\n")
-                    connected = False
-                    break
-                print(f"{USER}: {message}")
-            if not connected:
-                break
+                    try:
+                        conn.sendall(b"CONNECTION CLOSED\n")
+                    except OSError:
+                        pass
+                    print(f"[{addr}] {user or 'anon'} requested /END; waiting for EOF")
+                    continue
 
-            buffer = messages_copy[-1]
-            #print(messages_copy)
-            #print(buffer)
-            '''if current_message == "END":
-                conn.sendall(b"CONNECTION CLOSED")
-                break'''
+                print(f"{user}: {message}")
+                try:
+                    conn.sendall(f"RECIVED {message}\n".encode("utf-8"))
+                except OSError as exc:
+                    print(f"[{addr}] send error: {exc}")
+                    return
 
-            #print(f"{USER}: {message}")
-            #print(f"Buffer: {buffer}")
-            #print(f"Messages: {messages}")
-            conn.sendall(b"RECIVED\n")
+
+def main() -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((HOST, PORT))
+        server.listen()
+        print(f"server listening on {HOST}:{PORT}")
+
+        while True:
+            conn, addr = server.accept()
+            print(f"connected: {addr}")
+
+            t = threading.Thread(target=handle_client,args=(conn, addr))
+            t.start()
+
+
+if __name__ == "__main__":
+    main()
