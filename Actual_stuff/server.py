@@ -5,9 +5,16 @@ import threading
 HOST = "127.0.0.1"
 PORT = 5000
 
+clients = set()
+clients_lock = threading.Lock()
+
 def handle_client(conn: socket.socket, addr) -> None:
     user = ""
     buffer = b""
+
+    with clients_lock:
+        clients.add(conn)
+        #print(clients)
 
     with conn:
         while True:
@@ -15,10 +22,14 @@ def handle_client(conn: socket.socket, addr) -> None:
                 chunk = conn.recv(1024)
             except OSError as exc:
                 print(f"[{addr}] disconnect error: {exc}")
+                with clients_lock:
+                    clients.discard(conn)
                 return
 
             if not chunk:
                 print(f"[{addr}] EOF ({user or 'anon'})")
+                with clients_lock:
+                    clients.discard(conn)
                 return
 
             buffer += chunk
@@ -33,18 +44,27 @@ def handle_client(conn: socket.socket, addr) -> None:
                     continue
 
                 if message == "/END":
-                    try:
-                        conn.sendall(b"CONNECTION CLOSED\n")
-                    except OSError:
-                        pass
-                    print(f"[{addr}] {user or 'anon'} requested /END; waiting for EOF")
-                    continue
+                    conn.sendall(b"CONNECTION CLOSED\n")
+                    print(f"[{addr}] {user or 'anon'} disconnected")
+
+                    with clients_lock:
+                        recipients = [client for client in clients if client != conn]
+                    for r in recipients:
+                        r.sendall((f"{user} disconnected\n").encode())
+                    break
 
                 print(f"{user}: {message}")
+                with clients_lock:
+                    recipients = [client for client in clients if client != conn]
+                for r in recipients:
+                    r.sendall((f"{user}: {message}\n").encode())
                 try:
-                    conn.sendall(f"RECIVED {message}\n".encode("utf-8"))
+                    pass
+                    #conn.sendall(f"RECIVED {message}\n".encode("utf-8"))
                 except OSError as exc:
                     print(f"[{addr}] send error: {exc}")
+                    with clients_lock:
+                        clients.discard(conn)
                     return
 
 
